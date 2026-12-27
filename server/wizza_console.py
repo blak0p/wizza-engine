@@ -98,7 +98,8 @@ def draft_label(cfg):
         width = option(args, "--spec-draft-n-max")
         adaptive = (cfg.get("env") or {}).get("WIZZA_MUSE_ADAPT") == "1"
         details = ("adaptive · up to " if adaptive else "fixed · ") + width if width else ""
-        return "DFlash2" + (f" · {details}" if details else "") + (" + N-Gram" if "ngram" in spec else "")
+        label = "DFlash2 Mixed IQ2_S" if cfg.get("muse_mixed") else "DFlash2"
+        return label + (f" · {details}" if details else "") + (" + N-Gram" if "ngram" in spec else "")
     return "N-Gram" if "ngram" in spec else "Off"
 
 
@@ -178,9 +179,10 @@ def console_plan(cfg, report) -> list[str]:
     gpu = hw.device(report.primary_gpu_index) or hw.primary_gpu
     if not gpu:
         return format_autotune_lines(report)
+    prefill = "ub=" + option(cfg["args"], "-ub") if "-ub" in cfg["args"] else report.prefill_chunk
     lines = [
         f"[wizza] AUTOTUNE  {gpu.name} · SM{gpu.cc}  |  VRAM {gpu.vram_total_gib:.1f} GiB",
         f"[wizza] AUTOTUNE  {hw.cpu_brand} ({hw.logical_cores}T)  |  RAM {hw.ram_total_gib:.1f} GiB ({hw.ram_avail_gib:.1f} GiB free)",
-        f"[wizza] AUTOTUNE  {report.max_context:,} context  |  {report.kv_mode.upper()} KV  |  Prefill {report.prefill_chunk}  |  {draft_label(cfg)}",
+        f"[wizza] AUTOTUNE  {report.max_context:,} context  |  {report.kv_mode.upper()} KV  |  Prefill {prefill}  |  {draft_label(cfg)}",
     ]
     return lines + [f"[wizza] WARN:     {w}" for w in report.warnings]

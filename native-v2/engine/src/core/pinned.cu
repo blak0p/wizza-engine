@@ -965,7 +965,7 @@ bool numa_arena_usable(uint64_t bytes) {
 }
 
 // WIZZA_NUMA_ARENA=1, the Windows twin of the Linux slice placement (#6529, from the Windows evidence in
-// Niko1221/Wizza#6023 and mw00/project-maya#56): place Slice 0 and Slice 1 of every expert's [gate | up | down]
+// Niko1221/Strata#6023 and mw00/project-maya#56): place Slice 0 and Slice 1 of every expert's [gate | up | down]
 // roles on NUMA nodes 0 and 1 BEFORE cudaHostRegister pins the pages.  Windows has no madvise/mempolicy; the
 // mechanism is the documented first-touch preference (a demand-zero page prefers the node of the CPU that faults
 // it, falling back to another node when that one runs out), reached through processor groups: SetThreadAffinityMask

@@ -1,11 +1,12 @@
 """
-WIZZA ENGINE v2.5.15 — ZERO-CONFIG PURE WIZZA AUTO-PACKER
+WIZZA ENGINE v2.5.16 — ZERO-CONFIG PURE WIZZA AUTO-PACKER
 ======================================================
-100% self-contained Wizza pack builder for Qwen4-35B-A3B (40L) & Qwen3.8-Flash-Next (48L)
+Wizza pack builder for Qwen4-35B-A3B (40L) & Qwen3.8-Flash-Next (48L)
 and any `qwen4exp` GGUF quantization (single-shard or multi-shard, split mid-layer, Hadamard APR).
 
 Key advantages:
   - Zero external `gguf` package dependency (pure stdlib GGUF v2/v3 parser + NumPy vectorized dequant).
+  - NemoChonk Nano shares its byte-preserving native pack backend with AutoTune.
   - Supports ALL GGML quant types (F32/F16/BF16, Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, Q2_K..Q6_K,
     IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ4_NL/IQ4_XS, MXFP4, NVFP4, Q2_0/42, APR trellis).
   - Automatic lossless/round-to-nearest-even BF16/F16/F32 dense conversion with NaN/Inf guards.
@@ -714,6 +715,15 @@ def _copy_dense_bytes(source: Any, dest: Any, nbytes: int, name: str, verify: bo
 
 def pack_is_valid(pack_dir: Path, primary_gguf: Path) -> tuple[bool, str]:
     """Check source samples, index digests and pool size. Use --verify-index for a full audit."""
+    # Nemo uses the GGUF tokenizer. Do not interpret its native rows as Qwen rows.
+    if (pack_dir / "experts.ncidx").is_file() or (
+            (pack_dir / "wizza_pack_meta.json").is_file() and not (pack_dir / "tokenizer").is_dir()):
+        try:
+            if _is_nemo(primary_gguf):
+                _nemo_result(primary_gguf, pack_dir, "verify", None)
+                return True, "verified NemoChonk native pack"
+        except (OSError, ValueError, KeyError, struct.error) as exc:
+            return False, str(exc)
     req = [
         pack_dir / "dense.bin",
         pack_dir / "index.txt",
@@ -984,6 +994,34 @@ def cached_header(path):
     return _header(path.resolve(), st.st_size, st.st_mtime_ns)
 
 
+def _is_nemo(primary: Path) -> bool:
+    return cached_header(primary).metadata.get("general.architecture") == "nemochonk"
+
+
+def _nemo_result(primary: Path, folder: Path | None, mode: str | None,
+                 log: Callable[[str], None] | None) -> AutoPackResult:
+    """Use the native worker's layout, cache location and integrity checks."""
+    start = time.perf_counter()
+    root = Path(__file__).resolve().parents[1]
+    server = root / "server"
+    if str(server) not in sys.path:
+        sys.path.insert(0, str(server))
+    from wizza_nemo import ensure_pack, pack_folder
+
+    out = folder if folder is not None else pack_folder(primary, root)
+    # Native packs already include the index. An upgrade must not rewrite weights.
+    index, _, status = ensure_pack(primary, out, "verify" if mode == "upgrade" else mode)
+    meta = json.loads((index.parent / "wizza_pack_meta.json").read_bytes())
+    if log:
+        log(f"[wizza-pack] NemoChonk {status}: {index.parent} "
+            f"({meta['moe_layers']} x {meta['n_expert']} experts, original GGUF quant)")
+    return AutoPackResult(pack_dir=index.parent, primary_gguf=primary, rebuilt=status == "built",
+                          n_layers=meta["n_layers"], n_expert=meta["n_expert"],
+                          dense_bytes=meta["dense_bytes"], n_tensors=meta["n_tensors"],
+                          n_converted=meta["n_converted"], elapsed_s=round(time.perf_counter()-start, 3),
+                          reason=f"NemoChonk native pack {status}")
+
+
 def _projection_layout(where):
     """Describe the CUDA view directory without duplicating or requantizing weights."""
     rows = []
@@ -1077,7 +1115,7 @@ def build_wizza_pack(
     allow_projection_copy: bool = True,
 ) -> AutoPackResult:
     """
-    Build (or verify reuse of) a 100% pure Wizza HyperCore `pack/` directory for ANY `qwen4exp` GGUF.
+    Build or audit a HyperCore or NemoChonk native `pack/` directory.
     Index audits compare offsets and dense bytes before writing any tables.
     """
     def emit(msg: str) -> None:
@@ -1090,6 +1128,8 @@ def build_wizza_pack(
 
     if index_mode not in (None, "verify", "upgrade", "repair") or (force and index_mode):
         raise ValueError("Choose one index action or a full build")
+    if _is_nemo(primary):
+        return _nemo_result(primary, out, "force" if force else index_mode, log)
     audit = index_mode is not None
     if not force and not audit:
         ok, why = pack_is_valid(out, primary)
@@ -1365,7 +1405,7 @@ def build_wizza_pack(
     meta_payload = {
         "schema": 2,
         "tool": "tools/wizza_autopack.py",
-        "wizza_version": "2.5.15",
+        "wizza_version": "2.5.16",
         "arch": arch,
         "n_layers": n_layers,
         "n_expert": n_expert,
@@ -1519,8 +1559,11 @@ def ensure_wizza_pack(
     force: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> AutoPackResult:
-    """Ensure a valid Wizza HyperCore `pack/` exists for `primary_gguf`, auto-packing if needed."""
+    """Ensure a valid Wizza `pack/` exists for `primary_gguf`, auto-packing if needed."""
     p = Path(primary_gguf).resolve()
+    if _is_nemo(p):
+        return _nemo_result(p, Path(pack_dir).resolve() if pack_dir is not None else None,
+                            "force" if force else None, log)
     target = Path(pack_dir).resolve() if pack_dir is not None else (p.parent / "pack")
     if not force and (target / "wizza_pack_meta.json").is_file():
         ok, reason = pack_is_valid(target, p)
@@ -1552,7 +1595,7 @@ def ensure_wizza_pack(
 
 
 def _cli_main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Wizza Engine v2.5.15 — Pure Zero-Config Auto-Packer for qwen4exp GGUFs")
+    ap = argparse.ArgumentParser(description="Wizza Engine v2.5.16 — Auto-Packer for qwen4exp and NemoChonk GGUFs")
     ap.add_argument("--gguf", required=True, help="Path to primary .gguf (or shard 00001-of-NNNNN)")
     ap.add_argument("--out", default="", help="Output pack directory (default: <gguf-dir>/pack)")
     actions = ap.add_mutually_exclusive_group()
@@ -1568,6 +1611,14 @@ def _cli_main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
 
     gguf_p = Path(ns.gguf).resolve()
+    try:
+        if _is_nemo(gguf_p):
+            _nemo_result(gguf_p, Path(ns.out).resolve() if ns.out else None,
+                         "force" if ns.force else ns.index_mode, print)
+            return 0
+    except (OSError, ValueError, KeyError, struct.error) as exc:
+        print(f"[wizza-pack] {exc}", file=sys.stderr)
+        return 1
     out_p = Path(ns.out).resolve() if ns.out else (gguf_p.parent / "pack")
     res = build_wizza_pack(
         gguf_p,

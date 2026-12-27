@@ -1,7 +1,7 @@
 // include/wizza/prefill/dense_fp4_tc.hpp - Clean-room MIT Blackwell (sm_120a / sm_121a) mxf4nvf4 dense GEMM.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 #pragma once
 
 #include <cstdint>

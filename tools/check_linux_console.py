@@ -272,6 +272,25 @@ class ScriptTests(unittest.TestCase):
         result = self.run_script(CUDA_ARCHS="120")
         self.assertIn("cuda 120\n", result.stdout, result.stderr)
 
+    def test_nemo_and_mistral5_build_native_nemo_only(self):
+        self.stub("native-nemo/build-cuda-linux.sh", 'echo "nemo-build $CUDA_ARCHS"')
+        for target in ("nemo", "mistral5"):
+            with self.subTest(target=target):
+                result = self.run_script(target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("nemo-build native\n", result.stdout)
+                self.assertNotIn("build build-dgx-spark.sh", result.stdout)
+                self.assertNotIn("build build-linux-hip.sh", result.stdout)
+                self.assertIn(f"py server/wizza_server.py --model {target}", result.stdout)
+
+    def test_nemo_existing_binary_skips_build(self):
+        self.stub("native-nemo/build-cuda-linux.sh", 'echo "nemo-build $CUDA_ARCHS"')
+        self.stub("bin/nemo-cuda-v2/wizza-gguf", "")
+        result = self.run_script("nemo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("nemo-build", result.stdout)
+        self.assertIn("py server/wizza_server.py --model nemo", result.stdout)
+
     def test_amd_build(self):
         if (not os.path.exists("/dev/kfd") or not os.path.isdir("/opt/rocm")
                 or os.path.exists("/dev/nvidiactl") or shutil.which("nvidia-smi")):

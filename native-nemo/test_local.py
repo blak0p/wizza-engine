@@ -31,7 +31,7 @@ class NemoLocal(unittest.TestCase):
         )
 
     def config(self, flag="1"):
-        with patch.dict(os.environ, WIZZA_NEMO_DFLASH2=flag, WIZZA_AUTOTUNE="1"):
+        with patch.dict(os.environ, WIZZA_NEMO_DFLASH2=flag, WIZZA_NEMO_ENGINE="legacy", WIZZA_AUTOTUNE="1"):
             return tune.auto_tune_config(self.raw, ROOT, self.path, hw=self.hw, model_spec=self.spec)[0]
 
     def test_existing_profile(self):

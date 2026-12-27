@@ -1,7 +1,7 @@
 // src/prefill/moe_fp8_mxf_tc.cu - Clean-room MIT Blackwell (sm_120a / sm_121a) mxf8f6f4 Tensor Core MoE prefill.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 //
 // v2 High-Throughput Edition (NT=512, TR=128 single-pass, WR=128):
 //   - TR=128 (16 warps = 2 weight halves x 8 routed-row eighths) halves expert weight re-reads on 2K-8K prompts;

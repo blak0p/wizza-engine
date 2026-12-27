@@ -1,5 +1,5 @@
 """
-WIZZA ENGINE v2.5.15 — NATIVE PROCESS BRIDGE, NVML TELEMETRY & LOG PARSER
+WIZZA ENGINE v2.5.16 — NATIVE PROCESS BRIDGE, NVML TELEMETRY & LOG PARSER
 ======================================================================
 100% pure Wizza implementation using Python stdlib + ctypes (nvml.dll / kernel32.dll).
 Zero dependency on external control packages.
@@ -1292,6 +1292,7 @@ class WizzaLlamaCppBridge:
         self._last_draft_offered = 0
         self._last_draft_accept_pct = 0.0
         self._has_mtp = any(a in ("-md", "--model-draft", "--spec-draft-model") for a in self.args)
+        self._muse_policy = None
         self._muse = cfg.get("family") == "muse-glimmer"
         self._active_ctx = self.max_context
         if (cfg.get("muse_elastic_kv") and not cfg.get("muse_context") and self.max_context >= 8192
@@ -1469,6 +1470,19 @@ class WizzaLlamaCppBridge:
                 with self._state_lock:
                     self._recent_logs.append(f"Wizza · GGUF  ERROR: {line[:150]}")
                 print(f"[wizza-gguf] ERROR: {line[:180]}", flush=True)
+
+    def _reload_muse(self, cfg):
+        """Switch qualified plans under the generation lock before dispatch."""
+        self.stop()
+        if self._log_thr is not None:
+            self._log_thr.join(timeout=2)
+        self.cfg = dict(cfg)
+        self.args = list(cfg["args"])
+        self.env_extra = dict(cfg["env"])
+        self._has_mtp = "-md" in self.args
+        self._active_ctx = self.max_context
+        self._start_once(120)
+        self.loaded = True
 
     def _ensure_muse_context(self, body: bytes, max_new: int) -> None:
         """Called under _gen_lock. Grow once, before dispatch, never clip the user's request."""
@@ -1819,6 +1833,8 @@ class WizzaLlamaCppBridge:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         with self._gen_lock:
             t_start = time.perf_counter()
+            if self._muse_policy:
+                self._muse_policy.before_request(self, body, norm_msgs)
             self._ensure_muse_context(body, payload["max_tokens"])
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.internal_port}/v1/chat/completions",

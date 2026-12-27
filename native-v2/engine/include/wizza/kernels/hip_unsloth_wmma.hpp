@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Wizza contributors
+// Copyright (c) 2026 Strata contributors
 // SPDX-License-Identifier: MIT
 //
 // include/wizza/kernels/hip_unsloth_wmma.hpp - Clean-room AMD Wave32 WMMA traits & prefill/verify

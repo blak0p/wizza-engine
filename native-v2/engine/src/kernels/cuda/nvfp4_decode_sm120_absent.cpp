@@ -1,7 +1,7 @@
 // src/kernels/cuda/nvfp4_decode_sm120_absent.cpp - Fallback stub when sm_120a/sm_121a is not in CUDA_ARCHITECTURES.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 #include "wizza/kernels/nvfp4_decode_sm120.hpp"
 
 namespace wizza::kernels {

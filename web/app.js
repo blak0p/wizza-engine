@@ -1248,7 +1248,7 @@
     $("openPerformance").hidden=!local;
     if($("stateStats").hidden)return;
     const output=ref?.generated ?? ref?.output_tokens ?? 0;
-    const used=(ref?.prompt_total || ref?.prompt_tokens || 0)+output;
+    const used=data?.hypercore?.context_used ?? ((ref?.prompt_total || ref?.prompt_tokens || 0)+output);
     const limit=data?.max_context;
     set("stateContext",fmt(used)+" / "+fmt(limit));
     $("stateFill").style.width=(limit?Math.min(100,used*100/limit):0)+"%";
@@ -1272,17 +1272,19 @@
 
     // Native counters are published at request completion. Never mix them with legacy totals.
     const last = hc.last_draft_offered != null || hc.last_draft_accept_pct != null;
-    const offered = last ? hc.last_draft_offered : hc.total_drafts_offered;
-    const accepted = last ? hc.last_draft_accepted : hc.total_drafts_accepted;
-    const reported = last ? hc.last_draft_accept_pct : hc.total_draft_accept_pct ?? hc.draft_accept_pct;
+    const native = hc.native_nemo === true;
+    const direct = native && !hc.draft_enabled;
+    const offered = native ? hc.draft_offered : last ? hc.last_draft_offered : hc.total_drafts_offered;
+    const accepted = native ? hc.draft_accepted : last ? hc.last_draft_accepted : hc.total_drafts_accepted;
+    const reported = native ? null : last ? hc.last_draft_accept_pct : hc.total_draft_accept_pct ?? hc.draft_accept_pct;
     const counts = Number.isInteger(offered) && offered > 0 &&
       Number.isInteger(accepted) && accepted >= 0 && accepted <= offered;
     const rate = counts ? (validPct(reported) ? reported : 100 * accepted / offered)
       : offered == null && validPct(reported) ? reported : null;
-    const scope = last ? "Last request" : "Since load";
-    const detail = offered === 0 ? (hc.requests_total === 0 ? "No completed requests" : "No drafts offered")
+    const scope = native && ["reading","generating"].includes(data?.model_state?.state) ? "Current request" : last ? "Last request" : "Since load";
+    const detail = direct ? "Direct generation · no draft model" : offered === 0 ? (hc.requests_total === 0 ? "No completed requests" : "No drafts offered")
       : validPct(rate) ? scope : "Unavailable";
-    $("xrDraftPct").textContent = $("hudDraftText").textContent = percent(rate);
+    $("xrDraftPct").textContent = $("hudDraftText").textContent = direct ? "Off · Direct" : native && !counts ? "Waiting" : percent(rate);
     $("xrDraftScope").textContent = detail;
     $("xrDraftCounts").hidden = !counts;
     $("xrDraftAcc").textContent = counts ? accepted : "";
@@ -1511,8 +1513,13 @@
     }
     updateSegmentedBar("barGpu", gpuUtil, 90);
 
+    const num = n => Number(n).toLocaleString("en-US");
     const hitPct = hc.expert_hit_rate_pct || 0;
-    if ($("hudHitText")) $("hudHitText").textContent = hitPct > 0 ? `${hitPct.toFixed(1)}%` : "READY";
+    const hitMeasured = hc.native_nemo ? hc.expert_cache_lookups > 0 : hitPct > 0;
+    if ($("hudHitText")) {
+      $("hudHitText").textContent = hitMeasured ? hitPct.toFixed(1)+"%" : hc.native_nemo ? "Waiting" : "READY";
+      $("hudHitText").title = hc.expert_cache_lookups ? num(hc.expert_cache_hits)+" hits / "+num(hc.expert_cache_lookups)+" lookups" : "";
+    }
     updateSegmentedBar("barHit", hitPct, 101);
 
     const ramUsed = sys.ram_used_gib || 0;
@@ -1520,10 +1527,16 @@
     if ($("hudRamText")) $("hudRamText").textContent = `${ramUsed.toFixed(1)} / ${ramTot.toFixed(1)} GiB`;
     updateSegmentedBar("barRam", sys.ram_util_pct || (ramUsed / ramTot) * 100, 90);
 
-    const kvAct = hc.kv_cells_active;
-    const kvMax = hc.kv_cells_max || 262144;
-    if ($("hudKvText")) $("hudKvText").textContent = kvAct==null ? "–" : `${Math.round(kvAct / 1024)}K / ${Math.round(kvMax / 1024)}K`;
-    updateSegmentedBar("barKv", kvAct / Math.max(1, kvMax) * 100, 95);
+    const modelState = data.model_state || {};
+    const current = ["reading", "generating"].includes(modelState.state) ? modelState : modelState.requests?.[0];
+    const inputTokens = current?.prompt_total ?? current?.prompt_tokens ?? 0;
+    const usedTokens = hc.context_used ?? (inputTokens + (current?.generated ?? current?.output_tokens ?? 0));
+    const capacity = data.max_context || hc.kv_cells_max;
+    if ($("hudKvText")) {
+      $("hudKvText").textContent = capacity ? num(usedTokens)+" / "+num(capacity) : "—";
+      $("hudKvText").title = capacity ? (100*usedTokens/capacity).toFixed(1)+"% used · "+num(Math.max(0,capacity-usedTokens))+" tokens remaining" : "";
+    }
+    updateSegmentedBar("barKv", capacity ? 100*usedTokens/capacity : 0, 95);
 
     $("hudTpsBadge").textContent = data.model_state?.tok_s != null ? data.model_state.tok_s.toFixed(1)+" tok/s" : (data.model_state?.state || "—");
     if (state.activeView === "api") { syncAliases(data); renderAbout(); }
@@ -1535,7 +1548,7 @@
     if ($("xrMedTps")) $("xrMedTps").textContent = hc.median_decode_tok_s > 0 ? hc.median_decode_tok_s.toFixed(1) : "--";
     if ($("xrPrefillTps")) $("xrPrefillTps").textContent = hc.last_prefill_tok_s > 0 ? Math.round(hc.last_prefill_tok_s) : "--";
     if ($("xrPeakPrefill")) $("xrPeakPrefill").textContent = hc.peak_prefill_tok_s > 0 ? Math.round(hc.peak_prefill_tok_s) : "--";
-    if ($("xrHitPct")) $("xrHitPct").textContent = hitPct > 0 ? hitPct.toFixed(1) : "--";
+    if ($("xrHitPct")) $("xrHitPct").textContent = hitMeasured ? hitPct.toFixed(1) : "--";
     if ($("xrSlots")) $("xrSlots").textContent = (hc.expert_slots_active || 0).toLocaleString();
     if ($("xrCacheGib")) $("xrCacheGib").textContent = (hc.expert_cache_gib || 0).toFixed(2);
     if ($("xrKernelLine") && hc.prompt_kernels_line) {
@@ -1720,7 +1733,7 @@
     }
     const lines = [
       `# ${sess.title}`,
-      `> Exported from **Wizza Engine v2.5.15 (HyperCore)** • Model: \`${state.settings.model}\` • Endpoint: \`${normalizeBaseUrl(state.settings.baseUrl)}\``,
+      `> Exported from **Wizza Engine v2.5.16 (HyperCore)** • Model: \`${state.settings.model}\` • Endpoint: \`${normalizeBaseUrl(state.settings.baseUrl)}\``,
       "",
     ];
     sess.messages.forEach((m) => {

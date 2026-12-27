@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 // SPDX-License-Identifier: MIT
 //
 // q8k_avx2.inc - bit-exact AVX2 activation quantizer for Q8_K (zero EVEX/ZMM instructions).

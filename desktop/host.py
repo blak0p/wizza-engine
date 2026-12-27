@@ -12,6 +12,7 @@ import wizza_launcher as L
 log = root / 'logs' / 'desktop-engine.log'
 log.parent.mkdir(exist_ok=True)
 inbox = queue.Queue()
+PORT = 8090
 
 def listen():
     for line in sys.stdin:
@@ -26,12 +27,13 @@ def listen():
 def health():
     try:
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            probe.bind(('127.0.0.1',8090))
+            # Elsewhere, SO_REUSEADDR skips the TIME_WAIT a stopped engine leaves behind.
+            probe.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_EXCLUSIVEADDRUSE', socket.SO_REUSEADDR), 1)
+            probe.bind(('127.0.0.1',PORT))
             return 'offline', ''
     except OSError:
         pass
-    c = HTTPConnection('127.0.0.1', 8090, timeout=1)
+    c = HTTPConnection('127.0.0.1', PORT, timeout=1)
     try:
         c.request('GET', '/health')
         r = c.getresponse()
@@ -59,12 +61,12 @@ def launch(m, mode, context_cap=None):
     if health()[0] != 'offline':
         raise RuntimeError('Port 8090 changed while preparing the model. Please retry.')
     cmd = [sys.executable, '-B','-u','-X','utf8', str(root/'server/wizza_server.py'),
-           '--config', str(cfg), '--host','127.0.0.1','--port','8090','--owner-fd','0']
+           '--config', str(cfg), '--host','127.0.0.1','--port',str(PORT),'--owner-fd','0']
     if context_cap is not None:
         cmd.extend(['--context-cap', str(context_cap)])
     with log.open('wb') as f:
         return subprocess.Popen(cmd, cwd=root, stdin=subprocess.PIPE, stdout=f,
-                                stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+                                stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 env=dict(os.environ, WIZZA_COLOR='0', PYTHONUTF8='1'))
 
 def main():

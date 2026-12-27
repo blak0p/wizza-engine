@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 // SPDX-License-Identifier: MIT
 //
 // src/quant/x86/dot_avx512.cpp - the Avx2 contract on CPUs with AVX-512 F/DQ/BW/VL + VNNI:

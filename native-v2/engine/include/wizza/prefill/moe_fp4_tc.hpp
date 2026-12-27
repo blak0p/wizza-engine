@@ -1,7 +1,7 @@
 // include/wizza/prefill/moe_fp4_tc.hpp - native Blackwell (sm_120a / sm_121a) mxf4nvf4 Tensor Core prompt experts.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 //
 // Clean-room MIT implementation of fused W4A4 MoE prefill for ModelOpt NVFP4 / NVFP4 expert layers on GeForce RTX 50-series
 // / RTX PRO Blackwell (sm_120a) and DGX Spark GB10 (sm_121a):

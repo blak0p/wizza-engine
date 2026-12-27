@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 // SPDX-License-Identifier: MIT
 //
 // include/wizza/kernels/rdna3_wddm_guard.hpp - Shared RDNA3 (gfx1100..gfx1151) & Windows WDDM safety primitives:

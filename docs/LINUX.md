@@ -14,7 +14,9 @@ python3 -m venv .venv
 
 The engine is built on first server start when `bin/` has none: CUDA on NVIDIA
 hosts, HIP on AMD ROCm hosts (see [AMD_HIP.md](AMD_HIP.md)). Setting `CUDA_ARCHS`
-selects the CUDA build even when no NVIDIA GPU is visible. The menu does not build
+selects the CUDA build even when no NVIDIA GPU is visible. `mistral5` and `nemo`
+instead build the native-nemo CUDA binary (`bin/nemo-cuda-v2/wizza-gguf`) when
+it is missing, and never trigger the engine or HIP builds. The menu does not build
 the engine: start the server from the script once before using `menu`.
 
 ## Commands

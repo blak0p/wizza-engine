@@ -1,7 +1,7 @@
 // include/wizza/prefill/moe_fp8_mxf_tc.hpp - clean-room MIT Blackwell (sm_120a / sm_121a) mxf8f6f4 Tensor Core MoE prefill.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 //
 // Hardware block-scaled FP8 (mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32.row.col.f32.e4m3.e4m3.f32.ue8m0)
 // prompt experts for native GGUF formats (IQ3_S, IQ3_XXS, IQ2_S, IQ4_XS, Q4_K, Q5_K, Q8_0 gate/up; IQ4_NL, Q5_1, Q8_0 down).

@@ -13,6 +13,10 @@ The sliders icon at the far right of the header opens Settings. Telemetry and th
 Generation contains per-model context caps for the next start, reasoning, sampling, max output, seed and system prompt presets. Auto keeps the hardware plan. Active shows the loaded context. Native Qwen4 35B models can select 512K or 1M (1,048,576 tokens) when the GGUF supports it. These settings stream KV data through system RAM and can increase memory use and latency. Restart the local engine to apply a change. The local advanced sampling fields are optional and omitted for external endpoints. Reset clears sampling and penalties while preserving output length, seed, reasoning, context and instructions. Connection manages the endpoint and credentials.
 
 Run npm test for window checks with the isolated FrameTest profile. To test live inference as well, run npm test -- --chat-check with port 8090 free and Unsloth UD-Q3_K_XL selected. Only an engine started by the app has a stop control.
+
+## Linux
+The Linux release has no desktop app. From a source checkout with the engine built in `bin/`, run `bash desktop/electron/build-linux.sh` (Node.js and npm; `rsvg-convert` for the window icon), then start `desktop/build/wizza-desktop` or `desktop/build/wizza-dev-preview`. The launchers need the checkout around them. The app uses `.venv/bin/python` when present, otherwise `python3`. Profiles live in `~/.config/Wizza`. Saved LAN keys depend on the desktop keyring (libsecret or KWallet). Image input needs `bash native-v2/build-linux-vision.sh` and Pillow in the Python environment.
+
 ## LAN access for OpenCode
 Start your local engine. In Settings > Connection, select its private IPv4 interface, generate a key or supply 24–256 printable non-space ASCII characters, and enable LAN access. Copy LAN URL and Copy API key separately to your OpenAI-compatible client. Use the loaded model ID. Leave the Desktop endpoint on localhost. The encrypted key can be reused after closing Desktop, but sharing starts off. Disable sharing before rotating the key.
 

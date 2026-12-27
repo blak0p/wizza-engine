@@ -21,6 +21,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from wizza_autotune import auto_tune_config, format_autotune_lines, probe_hardware
+import wizza_nemo as nemo
 from wizza_engine import WizzaWinSys
 from wizza_menu import Console, host_specs, performance, telemetry
 from wizza_router import (DiscoveredModel, build_auto_config, check_model_files,
@@ -233,7 +234,7 @@ def _serve(cmd: list[str], env: dict) -> int:
 
 def _run_config(cfg_path: Path, label: str, color: bool,
                 extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None) -> int:
-    _set_title(f"WIZZA ENGINE v2.5.15 - {label} LIVE CONSOLE (http://127.0.0.1:8090/)")
+    _set_title(f"WIZZA ENGINE v2.5.16 - {label} LIVE CONSOLE (http://127.0.0.1:8090/)")
     env = dict(os.environ)
     env["WIZZA_COLOR"] = "1" if color else "0"
     env["PYTHONUTF8"] = "1"
@@ -261,7 +262,7 @@ def _launch_auto(target: str, color: bool, mode: str = "focus") -> int:
     if cfg.get("family") != "muse-glimmer":
         print(f"\n{_grad('[wizza]', bold=True, color=color)} {_c(route_msg, (165, 255, 115), True, color)}", flush=True)
     _stop_if_running(label, color)
-    _set_title(f"WIZZA ENGINE v2.5.15 - {label} (AUTO-ROUTER)")
+    _set_title(f"WIZZA ENGINE v2.5.16 - {label} (AUTO-ROUTER)")
     env = dict(os.environ)
     env["WIZZA_COLOR"] = "1" if color else "0"
     env["PYTHONUTF8"] = "1"
@@ -707,14 +708,26 @@ def _interactive(color: bool, ansi_ok: bool = False) -> int:
         if model and _has_modes(model):
             rows.append(("m", "Change mode", ""))
         can_draft = (
-            status == "offline" and model and model.config_file
-            and model.config_file.name == "wizza-mistral5-nano.json"
-            and gpu and gpu.cc == 89 and len(hw.gpus) == 1
-            and (WIZZA_ROOT / "bin/nemo-dflash2-sm89/wizza-gguf.exe").is_file()
-            and (model.primary_gguf.parent / "dflash2-tensorfold/dflash-NemoChonk-q4_0.gguf").is_file()
+            status == "offline" and model and model.arch == "nemochonk"
+            and gpu and len(hw.gpus) == 1
+            and ((gpu.cc == 89 and (WIZZA_ROOT / "bin/nemo-dflash2-sm89/wizza-gguf.exe").is_file())
+                 or (gpu.cc in nemo.CUDA_SM and (WIZZA_ROOT / nemo.CUDA_EXE).is_file()))
+            and any(path.is_file() for path in nemo.candidates(WIZZA_ROOT, model.primary_gguf))
         )
+        can_pack = can_draft and any((WIZZA_ROOT / p).is_file() and nemo.index_path(WIZZA_ROOT / p).is_file()
+                                      for p in (nemo.COMPACT, nemo.BUILTIN))
+        can_cuda = (status == "offline" and model and model.arch == "nemochonk" and gpu
+                    and len(hw.gpus) == 1 and gpu.cc in nemo.CUDA_SM and (WIZZA_ROOT / nemo.CUDA_EXE).is_file())
+        can_native = (status == "offline" and model and model.arch == "nemochonk" and gpu
+                      and len(hw.gpus) == 1 and gpu.cc >= 75 and (WIZZA_ROOT / "bin/nemo-native-v2/nemo.dll").is_file())
+        if can_native:
+            rows.insert(1, ("v", "Start Nemo Native HyperCore v2", "AutoTune"))
+        elif can_cuda:
+            rows.insert(1, ("v", "Start Nemo CUDA v2", "DFlash2 Pack" if can_pack else "N-Gram"))
         if can_draft:
             rows.insert(1, ("d", "Start with DFlash2", "Experimental"))
+        if can_pack:
+            rows.insert(2, ("p", "Start with DFlash2 Pack", "Mixed IQ2_S"))
         if not same and status == "online":
             rows.append(("w", "Open Studio", "Current session"))
         choice = ui.choose("Launcher", status, fields, rows, back="Exit",
@@ -747,7 +760,8 @@ def _interactive(color: bool, ansi_ok: bool = False) -> int:
                     mode = selected
             elif choice == "w" or (same and choice == "1" and status == "online"):
                 webbrowser.open(STUDIO)
-            elif (choice == "1" or (choice == "d" and can_draft)) and not same and status != "busy":
+            elif (choice == "1" or (choice == "d" and can_draft) or (choice == "p" and can_pack)
+                  or (choice == "v" and (can_cuda or can_native))) and not same and status != "busy":
                 if running and not _confirm("Switch engines? This will end the current session."):
                     continue
                 cfg_path = _prepare(model, mode)
@@ -762,6 +776,14 @@ def _interactive(color: bool, ansi_ok: bool = False) -> int:
                     continue
                 ui.clear()
                 extra = {"WIZZA_NEMO_DFLASH2": "1"} if choice == "d" else None
+                if choice == "p":
+                    extra = {"WIZZA_NEMO_DFLASH2": "1", "WIZZA_NEMO_DRAFT": "pack"}
+                if choice == "v" and can_native:
+                    extra = {"WIZZA_NEMO_ENGINE": "native"}
+                elif choice == "v":
+                    extra = {"WIZZA_NEMO_ENGINE": "cuda", "WIZZA_NEMO_DFLASH2": "0"}
+                    if can_pack:
+                        extra.update(WIZZA_NEMO_DFLASH2="1", WIZZA_NEMO_DRAFT="pack")
                 rc = _run_config(cfg_path, _label(model), color, extra_env=extra)
                 if rc:
                     _pause()
@@ -800,10 +822,39 @@ def _main(argv: list[str] | None = None) -> int:
         if cmd in ("flashnext", "flash-next", "qwen38", "sc117"):
             return _launch_mode("flashnext", color, extra_args=rest)
         if cmd in ("mistral5", "mistral", "nemo"):
-            if rest and rest[0].lower() in ("dflash2", "df2"):
-                hybrid = len(rest) > 1 and rest[1].lower() == "hybrid"
-                return _launch_mode("mistral5", color, extra_args=rest[2:] if hybrid else rest[1:],
-                                    extra_env={"WIZZA_NEMO_DFLASH2": "hybrid" if hybrid else "1"})
+            backend = rest[0].lower() if rest else ""
+            if backend == "hypercore":
+                backend = "native"
+            cuda = backend in ("cuda", "native")
+            if cuda:
+                rest = rest[1:]
+            df = bool(rest and rest[0].lower() in ("dflash2", "df2"))
+            if cuda or df:
+                if df:
+                    rest = rest[1:]
+                hybrid = bool(df and rest and rest[0].lower() == "hybrid")
+                flags = rest[1:] if hybrid else rest[:]
+                df = df or "--draft" in flags or bool(flags and flags[0].lower() == "pack")
+                env = {"WIZZA_NEMO_DFLASH2": "hybrid" if hybrid else ("1" if df else "0")}
+                if backend == "native" and not df:
+                    env.pop("WIZZA_NEMO_DFLASH2")
+                if cuda:
+                    env["WIZZA_NEMO_ENGINE"] = backend
+                if flags and flags[0].lower() == "pack":
+                    env["WIZZA_NEMO_DRAFT"] = "pack"
+                    flags = flags[1:]
+                for option, key in (("--target", "WIZZA_NEMO_TARGET"), ("--draft", "WIZZA_NEMO_DRAFT")):
+                    if option not in flags:
+                        continue
+                    i = flags.index(option)
+                    if key in env or flags.count(option) != 1 or len(flags) <= i+1 or flags[i+1].startswith("--"):
+                        raise ValueError(f"Specify one GGUF path for {option}")
+                    path = (WIZZA_ROOT / flags[i+1]).resolve()
+                    if path.suffix.lower() != ".gguf" or not path.is_file():
+                        raise ValueError(f"Missing {option} GGUF at {path}")
+                    env[key] = str(path)
+                    del flags[i:i+2]
+                return _launch_mode("mistral5", color, extra_args=flags, extra_env=env)
             return _launch_mode("mistral5", color, extra_args=rest)
         if cmd in ("muse", "glimmer", "muse-glimmer", "muse15"):
             sizes = {"32k": 32768, "32768": 32768, "64k": 65536, "65536": 65536, "256k": 262144, "262144": 262144}
@@ -909,7 +960,7 @@ def _main(argv: list[str] | None = None) -> int:
             webbrowser.open("http://127.0.0.1:8090/")
             return 0
         if cmd in ("-h", "--help", "help"):
-            print("Usage: WIZZA.cmd [focus|turbo|hyper|lossless|flashnext|nemo [dflash2 [hybrid]]|mistral5|muse [32k|64k|256k [fast]] [adaptive|dense|fixed|stock|check]|models|run <path-or-name> [focus|lossless|turbo|hyper]|pack <gguf>|check|calibrate [--adaptive]|status|monitor [--once]|studio|stop]")
+            print("Usage: WIZZA.cmd [focus|turbo|hyper|lossless|flashnext|nemo [native|cuda|hypercore] [dflash2 [hybrid] [pack | --draft GGUF] [--target GGUF]]|mistral5|muse [32k|64k|256k [fast]] [adaptive|dense|fixed|stock|check]|models|run <path-or-name> [focus|lossless|turbo|hyper]|pack <gguf>|check|calibrate [--adaptive]|status|monitor [--once]|studio|stop]")
             return 0
         # Direct drop-in: `WIZZA.cmd path\to\model.gguf`
         if Path(args[0]).exists():

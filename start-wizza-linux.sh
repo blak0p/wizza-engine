@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Wizza Engine v2.5.15 · Linux API, Studio, menu and monitor
+# Wizza Engine v2.5.16 · Linux API, Studio, menu and monitor
 #   start-wizza-linux.sh [mode | model folder | file.gguf] [server args]
 #   start-wizza-linux.sh menu [args]        launcher, same arguments as WIZZA.cmd
 #   start-wizza-linux.sh monitor [--once]   same as MONITOR.cmd
@@ -54,25 +54,34 @@ case "$TARGET" in
   monitor) exec "$PY" server/wizza_launcher.py monitor "$@" ;;
 esac
 
-if [[ ! -d bin/wheels && "$TARGET" != mistral5 ]]; then
-  # An explicit CUDA_ARCHS asks for the CUDA build even when no NVIDIA GPU is visible.
-  if [[ -n "${CUDA_ARCHS:-}" || -e /dev/nvidiactl ]] || nvidia-smi -L >/dev/null 2>&1; then
-    if [[ ! -x bin/wizza-engine ]]; then
-      CUDA_ARCHS="${CUDA_ARCHS:-native}" bash native-v2/build-dgx-spark.sh
+if [[ ! -d bin/wheels ]]; then
+  if [[ "$TARGET" == mistral5 || "$TARGET" == nemo ]]; then
+    if [[ ! -x bin/nemo-cuda-v2/wizza-gguf ]]; then
+      CUDA_ARCHS="${CUDA_ARCHS:-native}" bash native-nemo/build-cuda-linux.sh
     fi
   else
-    BINARY=wizza-engine GEOMETRY=q4_lite
-    case "$TARGET" in
-      flashnext|flash-next|qwen38|sc117) BINARY=wizza-flashnext GEOMETRY=flash_next ;;
-    esac
-    if [[ ! -x "bin/$BINARY" ]]; then
-      if [[ -e /dev/kfd ]] && [[ -d /opt/rocm || -n "${ROCM_PREFIX:-}" ]]; then
-        bash native-v2/build-linux-hip.sh "$GEOMETRY"
-      else
-        echo "No NVIDIA GPU and no AMD ROCm (/dev/kfd with /opt/rocm or ROCM_PREFIX) found." >&2
-        exit 1
+    # An explicit CUDA_ARCHS asks for the CUDA build even when no NVIDIA GPU is visible.
+    if [[ -n "${CUDA_ARCHS:-}" || -e /dev/nvidiactl ]] || nvidia-smi -L >/dev/null 2>&1; then
+      if [[ ! -x bin/wizza-engine ]]; then
+        CUDA_ARCHS="${CUDA_ARCHS:-native}" bash native-v2/build-dgx-spark.sh
+      fi
+    else
+      BINARY=wizza-engine GEOMETRY=q4_lite
+      case "$TARGET" in
+        flashnext|flash-next|qwen38|sc117) BINARY=wizza-flashnext GEOMETRY=flash_next ;;
+      esac
+      if [[ ! -x "bin/$BINARY" ]]; then
+        if [[ -e /dev/kfd ]] && [[ -d /opt/rocm || -n "${ROCM_PREFIX:-}" ]]; then
+          bash native-v2/build-linux-hip.sh "$GEOMETRY"
+        else
+          echo "No NVIDIA GPU and no AMD ROCm (/dev/kfd with /opt/rocm or ROCM_PREFIX) found." >&2
+          exit 1
+        fi
       fi
     fi
   fi
+fi
+if [[ -d bin/nemo-cuda-v2 ]]; then
+  export LD_LIBRARY_PATH="$PWD/bin/nemo-cuda-v2${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 exec "$PY" server/wizza_server.py --model "$TARGET" "$@"

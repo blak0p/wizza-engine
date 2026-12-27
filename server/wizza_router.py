@@ -1,5 +1,5 @@
 """
-WIZZA ENGINE v2.5.15 — UNIFIED MODEL AUTO-ROUTER & ZERO-CONFIG AUTO-PACKER
+WIZZA ENGINE v2.5.16 — UNIFIED MODEL AUTO-ROUTER & ZERO-CONFIG AUTO-PACKER
 =======================================================================
 Drop ANY `.gguf` model into `models/` (or pass any external path via
 `WIZZA.cmd run <path>` / `WIZZA.cmd <path>` / `wizza_server.py --model <path>`).
@@ -216,7 +216,9 @@ def _find_aux_assets(folder: Path, primary_gguf: Path, arch: str, wizza_root: Pa
     elif arch != "qwen4exp" and not _has_siblings(primary_gguf):
         df = list(primary_gguf.parent.glob("dflash-*.gguf"))
         mtp = list(primary_gguf.parent.glob("mtp-*.gguf"))
-        if len(df) == 1:
+        # Nemo needs post-block taps from its dedicated worker. Loose drafts
+        # are validated in the opt-in profile, never on the generic backend.
+        if len(df) == 1 and arch != "nemochonk":
             dflash2_path = df[0]
         if len(mtp) == 1:
             mtp_path = mtp[0]
@@ -306,6 +308,9 @@ def describe_model(wizza_root: Path, gp: Path, root_dir: Path, info: GgufInfo) -
             feats.append(f"MoE-{info.expert_count}E")
         elif info.arch == "muse-glimmer":
             feats.append("Dense AutoPack")
+            from wizza_muse_builtin import BUNDLE
+            if not aux["dflash2_path"] and (wizza_root / BUNDLE).is_file():
+                feats.append("DFlash2 auto")
         if aux["dflash2_path"]:
             feats.append("DFlash-2")
         if aux["mtp_path"]:
@@ -492,6 +497,7 @@ def build_auto_config(
             return build_auto_config(native, wizza_root, mode=mode, hw=hw, auto_pack=auto_pack)
         if not auto_pack and cfg.get("engine_kind") == "llamacpp":
             cfg["dense_autopack"] = False
+            cfg["nemo_autopack"] = False
         backend = "Universal GGUF (wizza-gguf.exe)" if cfg.get("engine_kind") == "llamacpp" else "HyperCore CUDA (wizza-engine.exe)"
         return cfg, cp, f"Curated preset '{cp.stem}' -> {backend}"
 
@@ -511,6 +517,7 @@ def build_auto_config(
             return build_auto_config("muse", wizza_root, mode=mode, hw=hw, auto_pack=auto_pack)
         if not auto_pack and cfg.get("engine_kind") == "llamacpp":
             cfg["dense_autopack"] = False
+            cfg["nemo_autopack"] = False
         backend = "Universal GGUF (wizza-gguf.exe)" if cfg.get("engine_kind") == "llamacpp" else "HyperCore CUDA (wizza-engine.exe)"
         return cfg, p_cand, f"Config '{p_cand.name}' -> {backend}"
 
@@ -553,6 +560,7 @@ def build_auto_config(
         cfg = json.loads(chosen.config_file.read_text(encoding="utf-8-sig"))
         if not auto_pack and cfg.get("engine_kind") == "llamacpp":
             cfg["dense_autopack"] = False
+            cfg["nemo_autopack"] = False
         backend = "Universal GGUF (wizza-gguf.exe)" if cfg.get("engine_kind") == "llamacpp" else "HyperCore CUDA (wizza-engine.exe)"
         return cfg, chosen.config_file, f"Auto-matched '{chosen.config_file.name}' -> {backend}"
 
@@ -617,7 +625,7 @@ def build_auto_config(
                 flash_cfg.update(model_name="wizza/" + chosen.key,
                                  aliases=[chosen.key, chosen.title, "gpt-4o", "claude-3-7-sonnet-latest"],
                                  log=f"logs/wizza-{chosen.key}.log",
-                                 engine_brand="WIZZA ENGINE v2.5.15 — QWEN3.8 FLASH NEXT")
+                                 engine_brand="WIZZA ENGINE v2.5.16 — QWEN3.8 FLASH NEXT")
             flash_cfg["_auto_ada"] = True
             return flash_cfg, flash_template, "Flash Next DFlash2 Q4 (verified)" + pack_note
         except q4.Unsupported as exc:
@@ -763,7 +771,7 @@ def build_auto_config(
                        WIZZA_TOPP_ENERGY="0", WIZZA_TOPP_COALESCE="0")
         tok_dir = chosen.pack_dir / "tokenizer"
         cfg = {
-            "engine_brand": f"WIZZA ENGINE v2.5.15 — HYPERCORE ({chosen.title})" + (" DFLASH2" if has_df2 else ""),
+            "engine_brand": f"WIZZA ENGINE v2.5.16 — HYPERCORE ({chosen.title})" + (" DFLASH2" if has_df2 else ""),
             "exe": exe_rel,
             "auto_tune": True,
             "lib_dirs": ["bin"],
@@ -894,7 +902,7 @@ def build_auto_config(
     u_args.append("--no-ui")
 
     cfg = {
-        "engine_brand": f"WIZZA ENGINE v2.5.15 — UNIVERSAL ({chosen.title})",
+        "engine_brand": f"WIZZA ENGINE v2.5.16 — UNIVERSAL ({chosen.title})",
         "engine_kind": "llamacpp",
         "family": chosen.arch,
         "drafter_label": drafter_lbl,
@@ -917,10 +925,28 @@ def build_auto_config(
         "env": {},
         "args": u_args,
         "dense_autopack": bool(auto_pack and chosen.arch == "muse-glimmer"),
+        "nemo_autopack": bool(auto_pack and chosen.arch == "nemochonk"),
     }
     if chosen.arch == "muse-glimmer":
         if chosen.dflash2_path and not override:
             cfg["muse_auto_draft"] = _rel_str(chosen.dflash2_path, wizza_root)
+        if (auto_pack and not chosen.dflash2_path and not override
+                and os.getenv("WIZZA_MUSE_MIXED", "1") != "0"
+                and os.getenv("WIZZA_MUSE_TUNE", "1") != "0"
+                and os.getenv("WIZZA_AUTOTUNE", "1") != "0"
+                and os.getenv("WIZZA_MUSE_MODE", "adaptive").strip().lower() == "adaptive"):
+            from wizza_muse_builtin import BUNDLE, verified
+            from wizza_dflash_match import compatible
+            try:
+                bundle = wizza_root / BUNDLE
+                draft = inspect_gguf_spec(bundle) if verified(bundle) else None
+            except (OSError, ValueError):
+                draft = None
+            if (draft and (not draft.context_length or ctx <= draft.context_length)
+                    and compatible(inspect_gguf_spec(chosen.primary_gguf), draft)):
+                # Keep the mixed weights out of discovery and the baseline plan.
+                cfg["muse_builtin_trial"] = True
+                u_args.extend(["--spec-type", "ngram-mod", "--spec-ngram-mod-n-match", "16"])
         if muse_context is not None:
             cfg["muse_context"] = muse_context
         cfg.update(direct_answer_prefill=True, engine_brand=f"WIZZA ENGINE — {chosen.title}")

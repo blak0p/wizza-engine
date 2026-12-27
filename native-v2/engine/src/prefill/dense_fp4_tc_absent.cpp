@@ -1,7 +1,7 @@
 // src/prefill/dense_fp4_tc_absent.cpp - stub when sm_120a / sm_121a mxf4nvf4 kernels are not compiled.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 #include "wizza/prefill/dense_fp4_tc.hpp"
 
 namespace wizza::prefill::dense_fp4_tc {

@@ -1,7 +1,7 @@
 // include/wizza/prefill/nvfp4_prefill_mode.hpp - resolution of WIZZA_PREFILL_NVFP4 across Wizza's own prompt kernels.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 //
 // Since 0.2.16 llama.cpp's MMQ prompt kernels are absent from the tree (mmq::built() == false).  Earlier, setting
 // WIZZA_PREFILL_NVFP4=w4a4 (including sm_121's former default in nv_defaults.cpp) made moe_fused_iq.cu decline the

@@ -61,8 +61,10 @@ function controller(){
   const env={...process.env,PYTHONUTF8:'1',WIZZA_COLOR:'0'};
   delete env.PYTHONHOME;delete env.PYTHONPATH;
   const k=Object.keys(env).find(v=>v.toLowerCase()==='path')||'Path';
-  env[k]=path.join(root,'bin')+';'+env[k];
-  host=spawn(path.join(root,'python/python.exe'),['-B','-u','-X','utf8',path.join(desk,'host.py')],{cwd:root,env,windowsHide:true});
+  env[k]=path.join(root,'bin')+path.delimiter+env[k];
+  const venv=path.join(root,'.venv/bin/python');
+  const python=process.platform==='win32'?path.join(root,'python/python.exe'):fs.existsSync(venv)?venv:'python3';
+  host=spawn(python,['-B','-u','-X','utf8',path.join(desk,'host.py')],{cwd:root,env,windowsHide:true});
   host.on('error',fail);
   host.stdin.on('error',e=>{if(!exiting)console.error(e.message);});
   host.stderr.on('data',buf=>fs.appendFile(path.join(root,'logs/desktop-electron.log'),buf,()=>{}));
@@ -106,7 +108,7 @@ async function open(){
   session.defaultSession.protocol.handle('http',serve);
   session.defaultSession.setPermissionRequestHandler((_w,p,done)=>done(p==='clipboard-sanitized-write'));
   win=new BrowserWindow({width:1360,height:900,minWidth:800,minHeight:570,show:false,title,
-    icon:path.join(desk,'build/Wizza.ico'),backgroundColor:'#101010',titleBarStyle:'hidden',titleBarOverlay:overlay(true),
+    icon:path.join(desk,'build',process.platform==='win32'?'Wizza.ico':'Wizza.png'),backgroundColor:'#101010',titleBarStyle:'hidden',titleBarOverlay:overlay(true),
     webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,devTools:dev}});
   win.setMenu(null);
   win.on('page-title-updated',e=>e.preventDefault());

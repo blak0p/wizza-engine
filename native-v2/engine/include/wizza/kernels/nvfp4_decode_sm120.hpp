@@ -1,7 +1,7 @@
 // include/wizza/kernels/nvfp4_decode_sm120.hpp - Clean-room MIT Blackwell sm_120a hardware NVFP4 grouped decode/verify.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 #pragma once
 
 #include "wizza/kernels/iq_kernels.hpp"

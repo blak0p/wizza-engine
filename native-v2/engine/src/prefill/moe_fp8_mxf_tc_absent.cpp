@@ -1,7 +1,7 @@
 // src/prefill/moe_fp8_mxf_tc_absent.cpp - stub for builds without sm_120a / sm_121a mxf8f6f4 kernels.
 //
 // MIT License
-// Copyright (c) 2026 Niko1221 and the Wizza contributors
+// Copyright (c) 2026 Niko1221 and the Strata contributors
 #include "wizza/prefill/moe_fp8_mxf_tc.hpp"
 
 #include <cstdio>
