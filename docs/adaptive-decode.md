@@ -18,6 +18,10 @@ Seed 42 screens the candidates. The fastest matching challenger is tested before
 
 Look for `RTX adaptive decode` in the startup log. Records under `cache/autotune/decode-*.json` contain measurements and sample digests. The key accounts for the plan, hardware, available VRAM bucket, engine and model stamps and probe code. If a selected profile fails to start the server retries the stock plan.
 
+## CUDA audit
+
+Run `python tools/profile_gr_cuda.py PATH_TO_OUTPUT` from an x64 developer shell with CUDA 12.9 to build standalone SM 120 and 121 images using the Qwen4 q4_lite geometry. Repeat in another output directory with --stream to inspect the experimental WIZZA_GR_STREAM_BW build. It limits simultaneous Q8 weight loads for widths 6–8 and remains off by default until verified on hardware. Inspect the JSON for stack size, registers and actual spill stores and loads separately. This checks a new compilation of the source. It does not measure the installed executable on a Blackwell card.
+
 To bypass calibration and its cached choice for one launch in PowerShell, run
 
 ```powershell

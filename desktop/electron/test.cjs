@@ -51,6 +51,30 @@ exports.run=async win=>{
   await check("!document.querySelector('#frameContext')&&!document.getElementById('sessionSearch').getClientRects().length");
   await check("getComputedStyle(document.querySelector('#btnToggleTelemetry')).borderTopWidth==='1px'&&getComputedStyle(document.querySelector('#btnToggleTelemetry')).borderTopColor!=='rgba(0, 0, 0, 0)'");
   await check("document.querySelector('header').lastElementChild.id==='quickToggle'&&!document.querySelector('#quickToggle').textContent.trim()");
+  if(!process.argv.includes('--chat-check')){
+    const metrics=await js(`(async()=>{
+      const original=window.fetch;
+      const hc={native_nemo:true,context_used:544,kv_cells_active:65536,kv_cells_max:65536,
+                expert_cache_hits:0,expert_cache_lookups:100,expert_hit_rate_pct:0,
+                draft_enabled:false,draft_offered:0,draft_accepted:0};
+      const data={status:'online',max_context:65536,hypercore:hc,model_state:{state:'idle',requests:[]}};
+      window.fetch=(url,...args)=>String(url).startsWith('/api/wizza/telemetry')?
+        Promise.resolve(new Response(JSON.stringify(data))):original(url,...args);
+      const read=()=>['hudKvText','hudHitText','hudDraftText'].map(id=>document.getElementById(id).textContent);
+      try{
+        await window.wizzaUI.poll();
+        await window.wizzaUI.poll();
+        const direct=read();
+        Object.assign(hc,{expert_cache_hits:79,expert_hit_rate_pct:79,draft_enabled:true,draft_offered:8,draft_accepted:5});
+        await window.wizzaUI.poll();
+        return [direct,read()];
+      }finally{window.fetch=original;}
+    })()`);
+    note('Nemo rail '+JSON.stringify(metrics));
+    if(JSON.stringify(metrics)!==JSON.stringify([['544 / 65,536','0.0%','Off · Direct'],['544 / 65,536','79.0%','62.5%']]))
+      throw Error('Unexpected Nemo telemetry');
+  }
+
   await click('btnToggleTelemetry');await shot('telemetry');
   await check("!document.getElementById('telemetryRail').hidden&&!document.querySelector('dialog[open]')&&document.getElementById('quickPanel').offsetWidth>=260");
   await check("document.querySelector('#chatInput').getBoundingClientRect().right<document.querySelector('#telemetryRail').getBoundingClientRect().left");

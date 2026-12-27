@@ -9,6 +9,7 @@ else:
 import copy
 import ctypes
 import json
+import math
 import os
 import platform
 import re
@@ -553,6 +554,7 @@ _VALUE_FLAGS: set[str] = {
     "--pool-affinity", "--host-core", "--pool-workers",
     "--expert-cache-device1", "--expert-cache-device2",
     "--expert-cache-device3",
+    "--model", "--spec-draft-ngl", "--spec-draft-n-min", "--spec-draft-p-min",
     "-m", "-ngl", "-c", "-np", "-b", "-ub", "-fa", "-ctk", "-ctv", "-t", "-tb",
     "-ot", "--moe-cache-mib", "--moe-cache-cpu-share", "--chat-template-file",
     "--reasoning-format", "--reasoning-effort",
@@ -853,7 +855,15 @@ def _scan_shard_tensors(
                 )
             )
             keep |= k in ("general.alignment", "split.no", "split.count", "split.tensors.count")
-            v = read_val(vt, keep=keep)
+            if directory is not None and directory.get("index_metadata"):
+                start = fh.tell()
+                v = read_val(vt, keep=keep)
+                meta = directory.setdefault("metadata", {})
+                if k in meta or fh.tell() > fsize:
+                    raise ValueError("Invalid GGUF metadata entry")
+                meta[k] = (vt, start, fh.tell())
+            else:
+                v = read_val(vt, keep=keep)
             if keep:
                 kv_wanted[k] = v
 
@@ -1188,6 +1198,10 @@ def _resolve_model_path(raw: str | None, wizza_root: Path) -> Path | None:
     return p
 
 
+def _has_native_nemo(root: Path) -> bool:
+    return (root / "bin/nemo-native-v2/nemo.dll").is_file()
+
+
 def _auto_tune_universal_gguf(
     cfg: dict[str, Any],
     args: list[str],
@@ -1212,6 +1226,20 @@ def _auto_tune_universal_gguf(
         phys_threads = max(4, min(16, hw.logical_cores))
 
     model_path = _resolve_model_path(_get_arg(args, "-m") or _get_arg(args, "--model"), wizza_root)
+    nemo_engine = os.getenv("WIZZA_NEMO_ENGINE", "auto").lower()
+    nemo_pack = (cfg.get("family") == "nemochonk" and enabled and cfg.get("nemo_autopack", True)
+                 and os.getenv("WIZZA_NEMO_AUTOPACK", "1").strip().lower() not in ("0", "off", "false", "no"))
+    if cfg.get("family") == "nemochonk" and (nemo_engine in ("native", "cuda", "hypercore") or os.getenv("WIZZA_NEMO_DFLASH2") in ("1", "hybrid")):
+        override = _resolve_model_path(os.getenv("WIZZA_NEMO_TARGET"), wizza_root)
+        if override:
+            if not override.is_file():
+                raise ValueError("Missing Nemo target GGUF")
+            model_path = override
+            model_spec = None
+            _set_arg(args, "--model", None)
+            _set_arg(args, "-m", str(override))
+            cfg.update(model_name="wizza/" + override.stem.lower(), aliases=[], arch="nemochonk",
+                       engine_brand="WIZZA ENGINE — NemoChonk " + override.stem)
     draft_path = _resolve_model_path(
         _get_arg(args, "-md") or _get_arg(args, "--model-draft") or _get_arg(args, "--spec-draft-model"),
         wizza_root,
@@ -1258,36 +1286,161 @@ def _auto_tune_universal_gguf(
             changes.append(f"{model_spec.arch}: fixed {requested:,} token context, one slot")
 
     is_spark_uma = bool(primary and (primary.is_dgx_spark or (primary.is_uma and primary.vram_total_gib >= 48.0)))
+    # The standalone decoder owns its CUDA graph, Auto Pack and exact expert cache.
+    # Never dispatch to a GGUF worker after selecting this backend.
+    native_ready = _has_native_nemo(wizza_root)
+    if (cfg.get("family") == "nemochonk" and (nemo_engine == "native" or
+            (nemo_engine == "auto" and nemo_pack and native_ready))):
+        if not native_ready:
+            raise ValueError("Missing Nemo Native v2 CUDA library")
+        if not primary or len(hw.gpus) != 1 or primary.cc < 75:
+            raise ValueError("Nemo Native v2 needs one visible CUDA GPU with SM 75 or newer")
+        if not model_path or not model_path.is_file() or model_spec.arch != "nemochonk":
+            raise ValueError("Expected NemoChonk Nano GGUF")
+        ctx = int(cfg.get("max_context") or 131072)
+        choice = os.getenv("WIZZA_NEMO_DRAFT", "pack")
+        draft = None
+        mode = os.getenv("WIZZA_NEMO_DFLASH2", "auto").strip().lower()
+        race = enabled and mode in ("", "auto")
+        if race or mode == "1":
+            draft = "pack" if choice == "pack" else str((wizza_root / choice).resolve())
+        label = "DFlash2 · target verification" if draft else "Target only"
+        if race:
+            label = "Auto · Direct vs DFlash2"
+        cfg.update(nemo_race=race,
+                   nemo_hardware=[primary.name, primary.uuid, primary.cc, primary.vram_total_mib,
+                                  primary.vram_free_mib // 2048, primary.pcie_gen, primary.pcie_width,
+                                  hw.cpu_brand, hw.logical_cores, round(hw.ram_total_gib)],
+                   engine_kind="nemo_native", exe="bin/nemo-native-v2/nemo.dll",
+                   nemo_target=str(model_path), nemo_draft=draft, max_context=ctx,
+                   drafter_label=label, args=["-m", str(model_path), "-c", str(ctx)])
+        changes.append("Nemo Native HyperCore v2 · CUDA graphs · FP16 KV · VRAM-sized expert cache")
+        return cfg, AutoTuneReport(
+            enabled=True, preset_kind="nemochonk", vram_tier=f"{round(primary.vram_total_gib)}GB",
+            ram_tier=f"{int(hw.ram_total_gib)}GB-RAM", arch_tier=primary.arch_label,
+            primary_gpu_index=primary.index, multi_gpu_indices=[], cuda_source=hw.cuda_source,
+            kv_mode="f16", max_context=ctx, prefill_chunk="auto", prefill_ring="CUDA graph",
+            drafter_label=label, gdn_tc_label="CUDA", ple_io="none", conv_cache_mib=0,
+            changes=changes, warnings=warnings, hardware=hw)
+
     nemo_draft = os.environ.get("WIZZA_NEMO_DFLASH2", "")
     if explicit is not None and requested != 131072 and nemo_draft in ("1", "hybrid") and not muse:
         warnings.append("Nemo DFlash2 requires 128K. Using standard inference for the selected window.")
         nemo_draft = ""
+    use_nc = False
+    nc_identity = None
+    if cfg.get("family") == "nemochonk":
+        from wizza_nemo import CUDA_EXE, HYPERCORE_EXE, CUDA_SM, qualify
+        use_hc = nemo_engine == "hypercore"
+        hc_auto = (nemo_engine == "auto" and nemo_pack and primary and len(hw.gpus) == 1
+                   and primary.cc in CUDA_SM and (wizza_root / HYPERCORE_EXE).is_file())
+        nc_exe = HYPERCORE_EXE if use_hc else CUDA_EXE
+        legacy = wizza_root / "bin/nemo-dflash2-sm89/wizza-gguf.exe"
+        use_nc = nemo_engine in ("cuda", "hypercore") or (
+            nemo_engine == "auto" and nemo_draft in ("1", "hybrid") and primary
+            and (primary.cc != 89 or not legacy.is_file() or os.name != "nt") and (wizza_root / CUDA_EXE).is_file())
+        # Keep explicit engine selection, disabled AutoTune, multi-GPU and preview paths intact.
+        nc_auto = (nemo_pack and nemo_engine == "auto" and not use_nc and primary
+                   and len(hw.gpus) == 1 and primary.cc in CUDA_SM and (hc_auto or (wizza_root / CUDA_EXE).is_file())
+                   and model_path and model_path.is_file() and model_spec.arch == "nemochonk")
+        if use_nc or nc_auto:
+            if not enabled or not primary or primary.cc not in CUDA_SM or len(hw.gpus) != 1:
+                raise ValueError("Nemo CUDA v2 needs AutoTune and one visible RTX/DGX GPU (SM75-SM121)")
+            if not model_path or not model_path.is_file() or model_spec.arch != "nemochonk":
+                raise ValueError("Nemo CUDA v2 requires a NemoChonk GGUF")
+            from wizza_nemo import cache_dir, ensure_target_index, target_id, ensure_pack, pack_folder
+            try:
+                if use_hc or hc_auto:
+                    try:
+                        indexed = qualify(wizza_root, primary.cc, env, hypercore=True)
+                        nc_exe, use_hc = HYPERCORE_EXE, True
+                    except (OSError, ValueError) as exc:
+                        if not hc_auto:
+                            raise
+                        warnings.append(f"Nemo HyperCore unavailable, checking CUDA v2: {exc}")
+                        indexed = qualify(wizza_root, primary.cc, env)
+                else:
+                    indexed = qualify(wizza_root, primary.cc, env)
+                if indexed and nemo_pack:
+                    try:
+                        if indexed == 2:
+                            try:
+                                path, nc_identity, status = ensure_pack(model_path, pack_folder(model_path, wizza_root))
+                                env["WIZZA_NC_PACK"] = str(path.parent)
+                                # With stable single-token decode, the existing CUDA schedule
+                                # already overlaps copies and the shared expert. Multi-column
+                                # DFlash verification also overlaps the latent projection.
+                                env.setdefault("WIZZA_NC_PREFETCH", os.getenv("WIZZA_NC_PREFETCH",
+                                               "1" if nemo_draft in ("1", "hybrid") else "0"))
+                                changes.append("Nemo: aligned dense pool and checked GGUF projection views")
+                            except OSError as exc:
+                                warnings.append(f"Nemo pack unavailable, trying index-only mode: {exc}")
+                                path, nc_identity, status = ensure_target_index(model_path, cache_dir(wizza_root))
+                        else:
+                            path, nc_identity, status = ensure_target_index(model_path, cache_dir(wizza_root))
+                        env["WIZZA_NC_INDEX"] = str(path)
+                        changes.append(f"Nemo Auto Pack {status}: 28 layers, 14,336 experts, original GGUF")
+                    except OSError as exc:
+                        warnings.append(f"Nemo index unavailable, using native GGUF directory: {exc}")
+                if nc_identity is None and (nc_auto or nemo_draft not in ("1", "hybrid")):
+                    nc_identity = target_id(model_path)
+                use_nc = bool(use_nc or (nc_auto and indexed))
+            except (OSError, ValueError, struct.error) as exc:
+                if not nc_auto:
+                    raise
+                warnings.append(f"Nemo Auto Pack unavailable, keeping existing worker: {exc}")
+                use_nc = False
+        if use_nc:
+            if nemo_draft not in ("1", "hybrid"):
+                requested = requested or int(_get_arg(args, "-c") or cfg.get("max_context") or 131072)
+            cfg["exe"] = nc_exe.as_posix()
+            if use_hc:
+                env["WIZZA_NC_HYPERCORE"] = "1"
+                changes.append("Nemo HyperCore v2: native latent MoE and HC3 on eligible GPU layers")
+            env["WIZZA_NC_ENGINE"] = "1"
+            nc_dir = str((wizza_root / nc_exe.parent).resolve())
+            lib_dirs = list(cfg.get("lib_dirs") or [])
+            if nc_dir not in lib_dirs:
+                lib_dirs.insert(0, nc_dir)
+                cfg["lib_dirs"] = lib_dirs
+            changes.append(f"Nemo CUDA v2: SM{primary.cc} passed cache qualification")
     if cfg.get("family") == "nemochonk" and nemo_draft in ("1", "hybrid"):
         hybrid = nemo_draft == "hybrid"
         # This local build exposes the five post-block readouts for TensorFold.
         # The generic --moe-cache-fit probe cannot size an unpaired DFlash context.
-        exe = Path("bin/nemo-dflash2-sm89/wizza-gguf.exe")
+        exe = nc_exe if use_nc else Path("bin/nemo-dflash2-sm89/wizza-gguf.exe")
         if not enabled:
             raise ValueError("Nemo DFlash2 requires VRAM auto-tuning. Enable WIZZA_AUTOTUNE or use WIZZA.cmd nemo.")
-        if not primary or primary.cc != 89 or len(hw.gpus) != 1:
+        if not use_nc and (not primary or primary.cc != 89 or len(hw.gpus) != 1):
             raise ValueError("Nemo DFlash2 requires the single SM89 build. Use WIZZA.cmd nemo for standard mode.")
-        if (not model_path or not model_path.is_file() or model_spec.arch != "nemochonk"
-                or (model_spec.block_count, model_spec.embedding_length, model_spec.expert_count) != (40, 3072, 512)
-                or model_path.stat().st_size != 28946523744):
-            raise ValueError("Nemo DFlash2 is tuned for the installed AtomicChat IQ2_XXS target only.")
-        draft = model_path.parent / "dflash2-tensorfold" / "dflash-NemoChonk-q4_0.gguf"
-        if (not draft.is_file() or draft.stat().st_size != 606126080
-                or not (wizza_root / exe).is_file() or not (wizza_root / exe.parent / "llama.dll").is_file()):
-            raise ValueError("Nemo DFlash2 native runtime or local draft missing. Use WIZZA.cmd nemo.")
-        # MiB for 128K KV, non-experts, CUDA scratch, draft buffers and desktop reserve.
-        cache = min(2560, (primary.vram_free_mib - 8240) // 64 * 64)
-        if cache < 1024:
-            raise ValueError("Nemo DFlash2 needs at least 9264 MiB free VRAM. Close GPU apps or use WIZZA.cmd nemo.")
+        from wizza_nemo import resolve
+        if not model_path or not model_path.is_file() or model_spec.arch != "nemochonk":
+            raise ValueError("Nemo DFlash2 requires a NemoChonk target GGUF.")
+        has_llama_lib = (
+            (wizza_root / exe.parent / "llama.dll").is_file()
+            if os.name == "nt"
+            else any((wizza_root / exe.parent).glob("libllama.so*"))
+        )
+        if not (wizza_root / exe).is_file() or not has_llama_lib:
+            raise ValueError("Nemo DFlash2 native runtime missing. Use WIZZA.cmd nemo.")
+        selected = os.getenv("WIZZA_NEMO_DRAFT") or cfg.get("nemo_draft")
+        if not selected and draft_spec and draft_spec.is_dflash_draft:
+            selected = draft_path
+        effective_free = (
+            int(round(hw.ram_avail_gib * 1024))
+            if is_spark_uma and primary.vram_free_mib <= 0
+            else primary.vram_free_mib
+        )
+        draft, quant, cache, rejected = resolve(wizza_root, model_path, model_spec, effective_free, selected, cuda=use_nc, identity=nc_identity)
+        warnings.extend(rejected)
+        _strip_draft_args(args)
+        for flag in ("--spec-draft-ngl", "--spec-draft-n-min", "--spec-draft-p-min"):
+            _set_arg(args, flag, None)
         for flag in ("--moe-cache-fit", "--spec-ngram-mod-n-match", "--spec-ngram-mod-n-min",
                      "--spec-ngram-mod-n-max", "--model-draft", "--spec-draft-model"):
             _set_arg(args, flag, None)
         for flag, value in {
-            "-c": 131072, "-np": 1, "-b": 128, "-ub": 128, "-ctk": "q8_0", "-ctv": "q8_0",
+            "-ngl": 99, "-c": 131072, "-np": 1, "-b": 128, "-ub": 128, "-ctk": "q8_0", "-ctv": "q8_0",
             "-cmoe": "", "--moe-cache-mib": cache, "--moe-cache-cpu-share": 0, "-fit": "off",
             "--spec-type": "ngram-mod,draft-dflash2" if hybrid else "draft-dflash2",
             "-md": str(draft), "--spec-draft-n-max": 7 if hybrid else 4,
@@ -1299,17 +1452,55 @@ def _auto_tune_universal_gguf(
                          "--spec-ngram-mod-n-max", "7"])
         args.extend(["--spec-draft-n-min", "1", "--spec-draft-ngl", "99",
                      "--spec-draft-p-min", "0.70" if hybrid else "0.60"])
+        full_gpu_resident = False
+        if use_nc:
+            if not cache or cache >= (model_spec.total_gib - model_spec.non_expert_gib) * 1024:
+                # No bank on a fully resident target, or when the dense portion
+                # itself needs a host split. Preserve explicit KV and context.
+                for flag in ("-cmoe", "--moe-cache-mib", "--moe-cache-cpu-share"):
+                    _set_arg(args, flag, None)
+                if not cache:
+                    _set_arg(args, "-ngl", "auto")
+                    _set_arg(args, "-fit", "on")
+                    _set_arg(args, "-fitc", "131072")
+                    _set_arg(args, "-fitt", str(1536 + math.ceil(draft.stat().st_size / 1048576)))
+                    warnings.append("Nemo: split target across RAM and GPU, no expert cache. Check free host RAM.")
+                else:
+                    full_gpu_resident = True
+                    if is_spark_uma or effective_free >= 48000:
+                        _set_arg(args, "-b", "512")
+                        _set_arg(args, "-ub", "512")
+                    changes.append("Nemo: target fits on GPU without an expert cache")
+                cache = 0
+            if not is_spark_uma and hw.ram_avail_gib < model_spec.total_gib + 2:
+                _set_arg(args, "-lm", "auto")
+            elif cache and not is_spark_uma and env.get("WIZZA_NC_INDEX"):
+                _set_arg(args, "-lm", "none")
+            _set_arg(args, "-t", str(phys_threads))
+            _set_arg(args, "-tb", str(phys_threads))
+        # Varying verification widths can invalidate banks borrowed from graph scratch.
+        # Dedicated mode uses only the budgeted expert pool. No extra allocation.
+        if cache and use_nc and env.get("WIZZA_NC_PACK") and not is_spark_uma:
+            env.setdefault("WIZZA_NC_DEDICATED", os.getenv("WIZZA_NC_DEDICATED", "1"))
+            # Keep the CUDA worker default on narrower links. Scale the copy
+            # grid for multi-column verification over a full PCIe 4 x16 link.
+            if (primary.pcie_gen >= 4 and primary.pcie_width >= 16 and
+                    cache >= 2048 and _get_arg(args, "-lm") == "none"):
+                env.setdefault("WIZZA_NC_COPY_BLOCKS", os.getenv("WIZZA_NC_COPY_BLOCKS", "12"))
+            if env["WIZZA_NC_DEDICATED"] == "1":
+                changes.append("Nemo: stable expert banks across DFlash2 verification widths")
         env["WIZZA_NC_TAP"] = "norm"
-        env["WIZZA_NC_GATE"] = "1"
-        label = "TensorFold DFlash2 Q4_0 " + ("(7) + N-Gram 16" if hybrid else "(4)")
+        # Full-GPU DGX / Spark / high-VRAM cards have zero PCIe expert-miss penalty, so keep DFlash2 active.
+        env["WIZZA_NC_GATE"] = "0" if full_gpu_resident else "1"
+        label = f"TensorFold DFlash2 {quant} " + ("(7) + N-Gram 16" if hybrid else "(4)")
         cfg.update(exe=exe.as_posix(), env=env, args=args, max_context=131072, drafter_label=label)
         changes.append(f"Nemo DFlash2: {cache} MiB expert cache, 128K Q8 KV, target verification")
         warnings.append("Experimental: speed depends on draft acceptance. WIZZA.cmd nemo restores the standard profile.")
         return cfg, AutoTuneReport(
-            enabled=True, preset_kind="nemochonk", vram_tier=f"{round(primary.vram_total_gib)}GB",
+            enabled=True, preset_kind="nemochonk", vram_tier="DGX-Spark-UMA" if is_spark_uma else f"{round(primary.vram_total_gib)}GB",
             ram_tier=f"{int(hw.ram_total_gib)}GB-RAM", arch_tier=primary.arch_label,
             primary_gpu_index=primary.index, multi_gpu_indices=[], cuda_source=hw.cuda_source,
-            kv_mode="q8_0", max_context=131072, prefill_chunk="ub=128", prefill_ring="DFlash2",
+            kv_mode="q8_0", max_context=131072, prefill_chunk=f"ub={_get_arg(args, '-ub', '128')}", prefill_ring="DFlash2",
             drafter_label=label, gdn_tc_label="FlashAttention", ple_io="none", conv_cache_mib=0,
             changes=changes, warnings=warnings, hardware=hw)
     if not enabled or primary is None:
@@ -1404,7 +1595,7 @@ def _auto_tune_universal_gguf(
     if muse:
         # Preserve the full-precision cache. Reduce residency or context first.
         dense_kv_order = dense_kv_order[:1]
-    moe_kv_order = ["q8_0", "q4_0"]
+    moe_kv_order = ["q8_0"] if use_nc else ["q8_0", "q4_0"]
     safe_buf = 0.35
 
     # Helper to test if Full-GPU Resident fits for a candidate (ctx, kv_type, ub, offload_embd)
@@ -1632,11 +1823,18 @@ def _auto_tune_universal_gguf(
         _set_arg(args, "-ngl", "99")
         _set_arg(args, "--moe-cache-fit", "")
         _set_arg(args, "--moe-cache-cpu-share", "0.00")
-        _set_arg(args, "-fitt", "768" if effective_vram >= 22.0 else "512")
+        # On Windows WDDM, cudaMemGetInfo over-reports evictable desktop memory as free;
+        # keep real physical VRAM below WDDM's ~94% eviction watermark so the MoE cache never pages to RAM.
+        if use_nc and os.name == "nt" and not is_spark_uma:
+            desktop_mib = max(0, primary.vram_total_mib - primary.vram_free_mib) if primary.vram_free_mib > 0 else 1024
+            fitt_mib = 1280 if desktop_mib >= 1000 else 768
+        else:
+            fitt_mib = 768 if effective_vram >= 22.0 else 512
+        _set_arg(args, "-fitt", str(fitt_mib))
 
         # Choose KV precision & context so KV never starves the GPU MoE Expert Cache (cap KV <= 18% of VRAM)
         kv_budget = max(0.85, effective_vram * 0.18)
-        kv_pick = "q8_0" if effective_vram >= 9.5 else "q4_0"
+        kv_pick = "q8_0" if use_nc or effective_vram >= 9.5 else "q4_0"
         ctx_pick = min(16384, spec_ctx_cap)
         for c_cand in ([requested] if requested else [131072, 65536, 32768, 16384, 8192]):
             clamped = min(c_cand, spec_ctx_cap)
@@ -1654,11 +1852,16 @@ def _auto_tune_universal_gguf(
                     break
         kv_used = estimate_kv_gib(model_spec, ctx_pick, kv_pick)
         moe_cache_budget = max(0.0, effective_vram - model_spec.non_expert_gib - kv_used - 0.90)
-        if requested and kv_used > kv_budget:
+        if requested and (kv_used > kv_budget or (use_nc and moe_cache_budget < 1)):
             # Leave room for the requested KV window even when the dense layers alone
             # no longer fit. A fixed -ngl 99 disables the worker's layer fallback.
             _set_arg(args, "-ngl", "auto")
             _set_arg(args, "-fit", "on")
+            if use_nc:
+                _set_arg(args, "-fitc", str(ctx_pick))
+                if moe_cache_budget < 1:
+                    for flag in ("--moe-cache-fit", "--moe-cache-cpu-share", "--moe-cache-mib", "-cmoe"):
+                        _set_arg(args, flag, None)
             changes.append("Long context: let the worker fit layers across GPU and host RAM")
 
         # RAM-aware Pinned DMA (-lm none) vs safe mmap (-lm auto)
@@ -3057,7 +3260,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     import json
 
     root = Path(__file__).resolve().parents[1]
-    ap = argparse.ArgumentParser(description="Wizza Engine v2.5.15 — Smart Auto-Hardware Tuner Diagnostic")
+    ap = argparse.ArgumentParser(description="Wizza Engine v2.5.16 — Smart Auto-Hardware Tuner Diagnostic")
     ap.add_argument("--config", default=str(root / "config" / "wizza-qwen4-turbo.json"))
     ap.add_argument("--json", action="store_true", help="Print structured JSON report")
     ap.add_argument("--summary", action="store_true", help="Print compact 2-line hardware summary for CMD menu")

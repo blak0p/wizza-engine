@@ -22,7 +22,9 @@
 // SOFTWARE.
 #include "wizza/kernels/native_moe.hpp"
 #include "wizza/kernels/verify_kernels.hpp"
+#ifndef WIZZA_NEMO_LATENT_MOE
 #include "wizza/core/geometry.hpp"
+#endif
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cstddef>
@@ -32,7 +34,11 @@
 
 namespace wizza::kernels {
 namespace {
-constexpr int KU = wizza::core::kCompiledGeometry.n_expert_used;   // 10 for Flash-Next: the combine kernels below are written for exactly this many ranks (<= 16: the hit mask is an int)
+#ifdef WIZZA_NEMO_LATENT_MOE
+constexpr int KU = 10;  // NemoChonk 512-way router. No QSA/GDN geometry.
+#else
+constexpr int KU = wizza::core::kCompiledGeometry.n_expert_used;
+#endif   // 10 for Flash-Next: the combine kernels below are written for exactly this many ranks (<= 16: the hit mask is an int)
 static_assert(KU >= 1 && KU <= 16, "native_moe: top-k must be 1..16");
 std::atomic<bool> enabled{false};
 // GATED (S26 WIZZA_LFUSE): `shared` is the shared expert's unscaled output and sg its raw gate logit per token;

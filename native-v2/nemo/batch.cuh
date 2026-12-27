@@ -1,0 +1,67 @@
+// Captured layer-major CUDA work for independent projections across token rows.
+// Draft KV is a ring, so write only the accepted prefix, never the rejected suffix.
+void batch(const int *input, int n, bool verify, int *best, float *logits) {
+    if (pending || n <= 1 || n > width_max || (!verify && n != width_max) || n > ctx - pos ||
+        (pos < 2048 && pos + n > 2048) || (verify && (!draft || n > B || !best)))
+        throw runtime_error("invalid batch or uncommitted verification");
+    int positions[8];
+    for (int t = 0; t < n; ++t) {
+        if (input[t] < 0 || input[t] >= V) throw runtime_error("invalid token");
+        positions[t] = pos + t;
+    }
+    auto &g = batches[pos >= 2048][verify ? n-1 : 0];
+    if (!g) {
+        lanes = n;
+        CU(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        forward(pos >= 2048, verify, verify);
+        lanes = 1;
+        cudaGraph_t graph;
+        CU(cudaStreamEndCapture(stream, &graph));
+        auto result = cudaGraphInstantiate(&g, graph, 0);
+        CU(cudaGraphDestroy(graph));
+        CU(result);
+    }
+    ++clock;
+    CU(cudaMemcpyAsync(epoch, &clock, sizeof(int), cudaMemcpyHostToDevice, stream));
+    CU(cudaMemcpyAsync(in, input, n*sizeof(int), cudaMemcpyHostToDevice, stream));
+    CU(cudaMemcpyAsync(step, positions, n*sizeof(int), cudaMemcpyHostToDevice, stream));
+    CU(cudaGraphLaunch(g, stream));
+    int *ret=host_ids;
+    if (verify) {
+        CU(cudaMemcpyAsync(ret, answer, n*1025*sizeof(int), cudaMemcpyDeviceToHost, stream));
+        if (logits)
+            CU(cudaMemcpyAsync(host_scores, tmp + n*P, n*V*sizeof(float), cudaMemcpyDeviceToHost, stream));
+    }
+    wait_target();
+    if(verify && logits) memcpy(logits,host_scores,n*V*sizeof(float));
+    if (verify) {
+        for (int t = 0; t < n; ++t) {
+            int *a = ret + t*1025;
+            if (a[1024]<0 || a[1024]>=1024 || a[a[1024]]<0 || a[a[1024]]>=V)
+                throw runtime_error("invalid verification result");
+            best[t] = a[a[1024]];
+        }
+        pending = n;
+    } else pos += n;
+}
+void commit(int n) {
+    if (n < 1 || n > pending) throw runtime_error("invalid verified prefix");
+    auto &g=commits[n-1];
+    if(!g) {
+        CU(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+        // Causal attention ignores later KV entries, overwritten on the next pass.
+        for (auto &z : l) if (z.branch) {
+            auto src = z.branch + (n-1)*(STATE+HIST);
+            CU(cudaMemcpyAsync(z.hist, src, HIST*sizeof(float), cudaMemcpyDeviceToDevice, stream));
+            CU(cudaMemcpyAsync(z.state, src+HIST, STATE*sizeof(float), cudaMemcpyDeviceToDevice, stream));
+        }
+        if(n>1) CU(cudaMemcpyAsync(draft_map,draft_map+(n-1)*EXTRA,EXTRA*sizeof(int),cudaMemcpyDeviceToDevice,stream));
+        inject_prefix(n);
+        stamp_position<<<1,1,0,stream>>>(step,n);
+        finish_capture(g);
+    }
+    CU(cudaGraphLaunch(g,stream));
+    CU(cudaStreamSynchronize(stream));
+    pos += n;
+    pending = 0;
+}

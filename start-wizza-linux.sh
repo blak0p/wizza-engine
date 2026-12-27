@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Wizza Engine v2.5.15 · headless Linux API and Studio
+# Wizza Engine v2.5.16 · headless Linux API and Studio
 set -euo pipefail
 cd "$(dirname "$0")"
 TARGET="${1:-hyper}"
@@ -31,8 +31,16 @@ if [[ -d bin/wheels ]]; then
   done
 else
   PY=python3
-  if [[ ! -x bin/wizza-engine && "$TARGET" != mistral5 ]]; then
+  if [[ "$TARGET" == mistral5 || "$TARGET" == nemo ]]; then
+    if [[ ! -x bin/nemo-cuda-v2/wizza-gguf ]]; then
+      CUDA_ARCHS="${CUDA_ARCHS:-native}" bash native-nemo/build-cuda-linux.sh
+    fi
+    export LD_LIBRARY_PATH="$PWD/bin/nemo-cuda-v2${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  elif [[ ! -x bin/wizza-engine ]]; then
     CUDA_ARCHS="${CUDA_ARCHS:-native}" bash native-v2/build-dgx-spark.sh
   fi
+fi
+if [[ -d bin/nemo-cuda-v2 ]]; then
+  export LD_LIBRARY_PATH="$PWD/bin/nemo-cuda-v2${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 exec "$PY" server/wizza_server.py --model "$TARGET" "$@"
